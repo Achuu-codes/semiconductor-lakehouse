@@ -1,0 +1,10 @@
+.venv/
+data/landing/
+data/lakehouse/
+__pycache__/
+*.pyc
+spark-warehouse/
+metastore_db/
+derby.log
+.DS_Store
+docs/guide/

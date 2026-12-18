@@ -1,0 +1,52 @@
+{
+  "_comment": [
+    "Databricks Workflow definition for the fab lakehouse pipeline.",
+    "Create it in the UI (Workflows -> Create job) or import this JSON.",
+    "The three tasks mirror the three layers, and depends_on enforces the",
+    "ordering that run_pipeline.py enforces locally by calling them in turn.",
+    "Replace <YOUR_EMAIL> with your Databricks account email."
+  ],
+  "name": "fab_lakehouse_daily",
+  "max_concurrent_runs": 1,
+  "parameters": [
+    { "name": "catalog", "default": "workspace" },
+    { "name": "full_refresh", "default": "false" }
+  ],
+  "tasks": [
+    {
+      "task_key": "bronze",
+      "description": "Raw ingest with audit columns, schema-drift handling and watermarks",
+      "notebook_task": {
+        "notebook_path": "/Workspace/Users/<YOUR_EMAIL>/data_eng/databricks/01_bronze",
+        "base_parameters": {
+          "catalog": "{{job.parameters.catalog}}",
+          "full_refresh": "{{job.parameters.full_refresh}}"
+        }
+      }
+    },
+    {
+      "task_key": "silver",
+      "description": "Type, conform, deduplicate, validate, quarantine",
+      "depends_on": [{ "task_key": "bronze" }],
+      "notebook_task": {
+        "notebook_path": "/Workspace/Users/<YOUR_EMAIL>/data_eng/databricks/02_silver",
+        "base_parameters": { "catalog": "{{job.parameters.catalog}}" }
+      }
+    },
+    {
+      "task_key": "gold",
+      "description": "Star schema, aggregates, SPC anomaly detection, OPTIMIZE",
+      "depends_on": [{ "task_key": "silver" }],
+      "notebook_task": {
+        "notebook_path": "/Workspace/Users/<YOUR_EMAIL>/data_eng/databricks/03_gold",
+        "base_parameters": { "catalog": "{{job.parameters.catalog}}" }
+      }
+    }
+  ],
+  "schedule": {
+    "quartz_cron_expression": "0 0 2 * * ?",
+    "timezone_id": "Asia/Kolkata",
+    "pause_status": "PAUSED"
+  },
+  "email_notifications": { "on_failure": ["<YOUR_EMAIL>"] }
+}

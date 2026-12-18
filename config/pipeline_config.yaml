@@ -1,0 +1,63 @@
+# =============================================================================
+# Pipeline configuration.
+#
+# WHY EXTERNALISE THIS?  Three reasons an interviewer will accept:
+#   1. The same code runs against dev / test / prod by swapping one file.
+#   2. Thresholds (DQ limits, control limits) are business rules, not code --
+#      a process engineer can tune them without a pull request.
+#   3. No secrets or environment paths baked into source control.
+# On Databricks the equivalent is a job parameter / widget / Unity Catalog
+# volume path; in Azure Data Factory it is a pipeline parameter.
+# =============================================================================
+
+environment: local
+
+# Storage backend. "path" writes path-based Delta tables under paths.lakehouse
+# (local laptop). "uc" writes MANAGED UNITY CATALOG TABLES named
+# <catalog>.<schema>.<table> (Databricks). The transformation code is identical
+# either way -- see the Lakehouse class in src/common/spark.py.
+# Override without editing this file:  FAB_STORAGE_MODE=uc FAB_CATALOG=fab
+storage:
+  mode: path
+  catalog: fab
+
+paths:
+  landing:   data/landing          # absolute path (e.g. a UC volume) also works
+  lakehouse: data/lakehouse
+
+# Source-data generator. Smaller on Databricks, where files are written through
+# a FUSE-mounted volume and 30 days of CSV is needlessly slow to produce.
+generator:
+  n_days: 30
+  lots_per_day: 150
+  drift_start_day: 18
+  schema_drift_day: 15
+
+# Expectation thresholds. Breaching a "fail" threshold aborts the run so bad
+# data never reaches Gold; breaching "warn" only records a DQ event.
+quality:
+  max_null_rate_warn: 0.01      # 1%  of rows null in a critical column -> warn
+  max_null_rate_fail: 0.10      # 10% -> stop the pipeline
+  max_quarantine_rate_fail: 0.15
+  min_rows_per_batch: 1         # an empty batch is suspicious, not fatal
+
+# Physical limits for fab sensors. Anything outside is an instrument fault,
+# not a process excursion -- quarantine it rather than let it skew averages.
+sensor_limits:
+  chamber_pressure_mtorr: [0.0, 500.0]
+  rf_power_w:             [0.0, 5000.0]
+  gas_flow_sccm:          [0.0, 1000.0]
+  chamber_temp_c:         [-50.0, 300.0]
+  endpoint_signal_au:     [0.0, 10.0]
+
+# Statistical process control: how many sigma from the baseline mean counts
+# as an anomaly, and how many days form the baseline.
+spc:
+  baseline_days: 14
+  sigma_threshold: 3.0
+  min_breach_rate: 0.05       # a DAY is anomalous only if >5% of its runs breach
+
+spark:
+  shuffle_partitions: 8         # tuned for a laptop; see docs/ARCHITECTURE.md
+  driver_memory: 4g
+  broadcast_threshold_mb: 32

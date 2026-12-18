@@ -1,0 +1,5 @@
+# Pinned on purpose. Spark + Delta versions are tightly coupled:
+# delta-spark 3.3.x is built for Spark 3.5.x. Mixing majors = NoSuchMethodError.
+pyspark==3.5.6
+delta-spark==3.3.2
+pyyaml==6.0.2
