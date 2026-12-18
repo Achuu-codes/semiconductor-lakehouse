@@ -43,6 +43,17 @@ brew install openjdk@17          # Spark needs a JVM; the code finds it automati
 Re-run `src/run_pipeline.py` with no flags: it is incremental and idempotent, so it
 is a no-op until new files land.
 
+### On Databricks
+
+The same code runs unchanged against Unity Catalog. Only the config differs:
+
+```bash
+FAB_STORAGE_MODE=uc FAB_CATALOG=workspace python src/run_pipeline.py --full-refresh
+```
+
+See [`databricks/README.md`](databricks/README.md) for the full setup, the
+three-task Workflow and the SQL dashboard.
+
 ---
 
 ## Architecture
@@ -75,7 +86,30 @@ is a no-op until new files land.
 | Deterministic hash surrogate keys | a full rebuild reproduces the same keys | `monotonically_increasing_id()` repoints facts on every rebuild |
 | 3-sigma SPC on run-level means | a mean shift is exactly what a control chart detects | an ML model: training, drift and explainability for no gain |
 
-### Two real bugs found while building
+### Portability: one codebase, two platforms
+
+`src/common/spark.py` holds a `Lakehouse` resolver. Nothing in `bronze.py`,
+`silver.py` or `gold.py` knows where a table physically lives.
+
+| | `storage.mode: path` | `storage.mode: uc` |
+|---|---|---|
+| Table name | `data/lakehouse/silver/telemetry` | `workspace.silver.telemetry` |
+| Read | `spark.read.format("delta").load(path)` | `spark.table(name)` |
+| Write | `.save(path)` | `.saveAsTable(name)` |
+| Upsert | `DeltaTable.forPath` | `DeltaTable.forName` |
+| SQL ref | ``delta.`path` `` | `catalog.schema.table` |
+
+Three things genuinely differ in the code path, all handled in that one file:
+
+1. `get_spark()` returns the platform's session on Databricks instead of
+   building a local one.
+2. Writes switch between `save` and `saveAsTable`.
+3. **Serverless safety.** Databricks serverless runs on Spark Connect, where
+   the RDD API and `DataFrame._jdf` do not exist. `is_empty()` uses
+   `DataFrame.isEmpty()` instead of `df.rdd.isEmpty()`, and the performance
+   lab falls back to `df.explain()` instead of reaching into the JVM plan.
+
+### Four real bugs found while building
 
 1. **SCD2 was not idempotent.** Re-running replayed the old snapshot against a table
    whose current row was already the new version, closed the live row with a
@@ -85,6 +119,17 @@ is a no-op until new files land.
 2. **SQL splitter cut statements in half.** The runner split the `.sql` file on `;`
    before stripping comments, so a semicolon inside a prose comment produced a
    `ParseException`. Fixed by stripping comments first.
+3. **`mode("overwrite").saveAsTable()` is not "replace the table".** For a
+   catalog table the v1 writer asks the catalog to TRUNCATE then append, and
+   Delta refuses: *"Table X does not support truncate in batch mode"*. Unity
+   Catalog supports the overwrite; the local Hive metastore does not, so there
+   is a narrowly-scoped fallback for the laptop rehearsal.
+4. **A fallback that could have destroyed data.** That fallback drops and
+   recreates the table. As first written it fired on *any* exception — meaning
+   a permission error on a real catalog would have been answered by `DROP
+   TABLE`. It now matches the specific truncate error and re-raises everything
+   else. Worth remembering: a `try/except` broad enough to catch the error you
+   expected is usually broad enough to catch one you did not.
 
 ---
 
