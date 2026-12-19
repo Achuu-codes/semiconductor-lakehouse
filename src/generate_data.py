@@ -42,6 +42,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import os
 import random
@@ -417,11 +418,34 @@ def _write_csv(path: Path, rows: list[dict]) -> None:
 
 
 def _append_csv(path: Path, rows: list[dict]) -> None:
-    existing = path.read_text().splitlines()
-    header = existing[0].split(",") if existing else []
-    with path.open("a", newline="") as f:
-        wtr = csv.DictWriter(f, fieldnames=header, restval="", extrasaction="ignore")
-        wtr.writerows(rows)
+    """Add rows to an existing CSV by rewriting the file whole.
+
+    This looks wasteful and is deliberate. A Databricks Volume is a FUSE mount
+    that supports neither append mode nor seeking, so `open(path, "a")` fails
+    with `OSError: [Errno 29] Illegal seek` -- it has to seek to end-of-file
+    before it can write. Reading the file and rewriting it costs nothing at
+    these sizes (tens of MB) and means one code path works on a local disk and
+    on a volume alike, which is the whole point of the storage abstraction.
+    """
+    # newline="" is load-bearing: read_text() applies universal-newline
+    # translation, which would turn the CRLFs csv wrote into bare LFs and
+    # silently rewrite every existing line ending.
+    with path.open("r", newline="") as f:
+        existing = f.read()
+    lines = existing.splitlines()
+    if not lines:
+        return
+    header = lines[0].split(",")
+    buf = io.StringIO()
+    csv.DictWriter(buf, fieldnames=header, restval="",
+                   extrasaction="ignore").writerows(rows)
+    # csv writes CRLF line endings; make sure we do not glue the new rows onto
+    # the last existing one if the file happens not to end with a terminator.
+    if not existing.endswith(("\n", "\r")):
+        existing += "\r\n"
+    with path.open("w", newline="") as f:
+        f.write(existing)
+        f.write(buf.getvalue())
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
